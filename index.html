@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fresher Job Feed</title>
-<meta name="description" content="Fresher-friendly roles across seven Indian cities, served live from the job feed API.">
+<meta name="description" content="Fresher-friendly roles across seven Indian cities, served from data/jobs.json.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1013'/%3E%3C/svg%3E">
 <style>
 /* ============================================================
@@ -543,7 +543,7 @@ button{font-family:inherit}
 
 <noscript>
   <div style="max-width:1140px;margin:20px auto;padding:16px;background:#fff;border:1px solid #e4e6e9;border-radius:14px;font-family:system-ui,sans-serif;font-size:14px">
-    This feed loads roles from the job API, so JavaScript must be enabled.
+    This feed loads roles from data/jobs.json, so JavaScript must be enabled.
   </div>
 </noscript>
 
@@ -571,7 +571,7 @@ button{font-family:inherit}
       <h1 class="hero-title" id="hero-title">Fresher-friendly roles, ready to apply</h1>
       <p class="hero-copy">
         Every listing here accepts candidates with little or no experience.
-        Filter by city or search a role, and the feed updates straight from the API.
+        Filter by city or search a role, and the feed updates straight from the data file.
       </p>
       <ul class="hero-stats">
         <li class="stat">
@@ -660,7 +660,7 @@ button{font-family:inherit}
   <section class="state" id="error" hidden>
     <div class="state-panel">
       <h2 class="state-title">Could not reach the job feed</h2>
-      <p class="state-copy" id="error-copy">The API did not respond.</p>
+      <p class="state-copy" id="error-copy">The job data did not load.</p>
       <div class="state-actions">
         <button class="btn-dark" id="retry" type="button">Try again</button>
       </div>
@@ -674,10 +674,10 @@ button{font-family:inherit}
 
   var PAGE = 12;
   var DEBOUNCE = 280;
-  var DEFAULT_API = "http://127.0.0.1:8000/jobs";
+  var DEFAULT_DATA = "data/jobs.json";
 
   var params = new URLSearchParams(location.search);
-  var API = params.get("api") || DEFAULT_API;
+  var DATA = params.get("data") || params.get("api") || DEFAULT_DATA;
 
   var el = {
     live: document.getElementById("live"),
@@ -730,14 +730,102 @@ button{font-family:inherit}
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   }
 
-  /* Build the API URL. Filtering is 100% server-side. */
-  function buildUrl() {
-    var u = new URL(API);
-    var city = el.city.value.trim();
-    var q = el.q.value.trim();
-    if (city) u.searchParams.set("city", city);
-    if (q) u.searchParams.set("q", q);
-    return u.toString();
+  /* ---------- cleaning: mirrors jobfeed/feed.py exactly ---------- */
+  var CITY_ALIASES = {
+    "bangalore": "Bengaluru",
+    "gurgaon": "Gurugram",
+    "delhi": "New Delhi",
+    "navi mumbai": "Mumbai"
+  };
+
+  function titleCase(s) {
+    return String(s).replace(/[^\s]+/g, function (w) {
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    });
+  }
+
+  function normalizeCity(city) {
+    var c = String(city == null ? "" : city).trim();
+    var alias = CITY_ALIASES[c.toLowerCase()];
+    return alias !== undefined ? alias : titleCase(c);
+  }
+
+  /* Smallest number of years a post accepts. Fresher/Internship = 0. */
+  function minYears(experience) {
+    var e = String(experience == null ? "" : experience).toLowerCase();
+    if (e.indexOf("fresher") !== -1 || e.indexOf("intern") !== -1) return 0;
+    var nums = e.match(/\d+/g);
+    if (!nums) return null;
+    var lowest = Infinity;
+    for (var i = 0; i < nums.length; i++) {
+      var n = parseInt(nums[i], 10);
+      if (n < lowest) lowest = n;
+    }
+    return lowest;
+  }
+
+  function isFresher(job) {
+    var y = minYears(job.experience);
+    return y !== null && y <= 1;
+  }
+
+  function dedupeJobs(jobs) {
+    var seen = Object.create(null);
+    var out = [];
+    for (var i = 0; i < jobs.length; i++) {
+      var j = jobs[i];
+      var k = String(j.company).trim().toLowerCase() + "\u0000" +
+              String(j.title).trim().toLowerCase() + "\u0000" +
+              normalizeCity(j.city).trim().toLowerCase();
+      if (!(k in seen)) {
+        seen[k] = 1;
+        out.push(j);
+      }
+    }
+    return out;
+  }
+
+  /* Fresher filter first, then dedupe — same order as fresher_feed(). */
+  function cleanFeed(jobs) {
+    var freshers = [];
+    for (var i = 0; i < jobs.length; i++) {
+      if (isFresher(jobs[i])) freshers.push(jobs[i]);
+    }
+    var unique = dedupeJobs(freshers);
+    var out = [];
+    for (var k = 0; k < unique.length; k++) {
+      var j = unique[k];
+      out.push({
+        id: j.id,
+        title: j.title,
+        company: j.company,
+        city: normalizeCity(j.city),
+        experience: j.experience,
+        posted_on: j.posted_on,
+        url: j.url
+      });
+    }
+    return out;
+  }
+
+  /* City + role substring, newest first — same contract as search(). */
+  function searchJobs(rows, city, q) {
+    var out = rows;
+    if (city && city.trim()) {
+      var want = normalizeCity(city);
+      out = out.filter(function (j) { return j.city === want; });
+    }
+    if (q && q.trim()) {
+      var needle = q.trim().toLowerCase();
+      out = out.filter(function (j) {
+        return String(j.title).toLowerCase().indexOf(needle) !== -1;
+      });
+    }
+    return out.slice().sort(function (a, b) {
+      if (a.posted_on !== b.posted_on) return a.posted_on < b.posted_on ? 1 : -1;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? 1 : -1;
+    });
   }
 
   function hasFilters() {
@@ -858,7 +946,7 @@ button{font-family:inherit}
   }
 
   function showError(message) {
-    el.errorCopy.textContent = message || "The API did not respond.";
+    el.errorCopy.textContent = message || "The job data did not load.";
     el.skeleton.hidden = true;
     el.cards.hidden = true;
     el.moreWrap.hidden = true;
@@ -869,42 +957,55 @@ button{font-family:inherit}
     el.showing.textContent = "Feed unavailable";
   }
 
-  /* ---------- fetch ---------- */
-  function load() {
+  /* ---------- data + filters ---------- */
+  /* Cleaned full feed, so the hero stats stay on the unfiltered baseline. */
+  var feed = [];
+
+  function applyFilters() {
+    var jobs = searchJobs(feed, el.city.value, el.q.value);
+    state.jobs = jobs;
+    state.shown = 0;
+    el.cards.innerHTML = "";
+    el.skeleton.hidden = true;
+
+    if (jobs.length === 0) {
+      showEmpty();
+      updateMeta();
+      return;
+    }
+
+    el.cards.hidden = false;
+    el.error.hidden = true;
+    el.empty.hidden = true;
+    renderPage();
+  }
+
+  function load(force) {
+    if (feed.length && !force) {
+      applyFilters();
+      return;
+    }
+
     var seq = ++state.seq;
     el.live.setAttribute("data-state", "loading");
     el.liveCount.textContent = "Loading";
     showSkeleton();
 
-    fetch(buildUrl(), { headers: { Accept: "application/json" } })
+    fetch(DATA, { headers: { Accept: "application/json" } })
       .then(function (res) {
-        if (!res.ok) throw new Error("API returned " + res.status);
+        if (!res.ok) throw new Error("Data file returned " + res.status);
         return res.json();
       })
       .then(function (data) {
         if (seq !== state.seq) return; // a newer request won
-        var jobs = Array.isArray(data.jobs) ? data.jobs : [];
-        state.jobs = jobs;
-        state.shown = 0;
-        el.cards.innerHTML = "";
-        el.skeleton.hidden = true;
-
-        updateHero(jobs);
-
-        if (jobs.length === 0) {
-          showEmpty();
-          updateMeta();
-          return;
-        }
-
-        el.cards.hidden = false;
-        el.error.hidden = true;
-        el.empty.hidden = true;
-        renderPage();
+        var raw = Array.isArray(data) ? data : (Array.isArray(data.jobs) ? data.jobs : []);
+        feed = cleanFeed(raw);
+        updateHero(feed);
+        applyFilters();
       })
       .catch(function (err) {
         if (seq !== state.seq) return;
-        showError("Request to " + API + " failed: " + err.message);
+        showError("Request to " + DATA + " failed: " + err.message);
       });
   }
 
@@ -946,7 +1047,7 @@ button{font-family:inherit}
   el.reset.addEventListener("click", resetAll);
   el.emptyReset.addEventListener("click", resetAll);
   el.more.addEventListener("click", loadMore);
-  el.retry.addEventListener("click", load);
+  el.retry.addEventListener("click", function () { load(true); });
 
   load();
 })();
