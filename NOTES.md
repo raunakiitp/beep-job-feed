@@ -5,6 +5,7 @@
 - `fresher_feed` filters by `is_fresher` **before** dedupe, so a senior twin listed first can no longer delete the fresher row (10 groups were affected).
 - `search(jobs, city=None, role_contains=None, fresher_only=True)` reuses that same path; city is normalized, `q` is a case-insensitive title substring, output is newest first.
 - `app.py` is stdlib-only: `GET /jobs?city=&q=&fresher_only=` returns `{jobs, count}`, plus `GET /health`. Filtering is server-side only.
-- `index.html` fetches `http://127.0.0.1:8000/jobs` and never filters locally; 12 cards per page, Load more appends the next 12.
+- `index.html` loads `data/jobs.json` directly (no server needed) and mirrors `search()` client-side; 12 cards per page, Load more appends the next 12.
 - "View role" opens `job.url` in a new tab (`target="_blank" rel="noopener noreferrer"`) and is omitted entirely when the record has no `http(s)` URL.
+- Thrown away: the localhost API fetch for the static page, the v1 warm-beige/green-amber design, the v2 solid-blue hero, `.title()` on alias hits, 'first row wins' dedupe, and the URL-based dedupe idea.
 - Feed is 176 rows from 325 raw records; `python -m pytest -q` → 3 passed.
